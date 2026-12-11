@@ -80,6 +80,7 @@ cargo run -- clipforce 316969565142 0 3600
 cargo run -- live arquel
 cargo run -- vods --type archive arquel
 cargo run -- vods --months 12 arquel        # deeper hidden-history scan (default 3)
+cargo run -- vods --source sullygnome arquel  # one tracker source only (default: all)
 cargo run -- link https://streamscharts.com/channels/arquel/streams/316969565142
 cargo run -- fix "https://example.com/playlist.m3u8" fixed_playlist.m3u8
 ```

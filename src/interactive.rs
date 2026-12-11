@@ -1,10 +1,10 @@
 use std::io::IsTerminal;
 
 use anyhow::Result;
-use dialoguer::{Confirm, Input, Select};
+use dialoguer::{Confirm, Input, MultiSelect, Select};
 use reqwest::Client;
 
-use crate::cli::{GlobalOpts, VideoType};
+use crate::cli::{GlobalOpts, TrackerSource, VideoType};
 use crate::commands::bruteforce::{CONFIRM_THRESHOLD, bruteforce_estimate};
 use crate::commands::execute_command;
 use crate::commands::link::parse_tracker_target;
@@ -299,6 +299,21 @@ fn build_command(choice: Menu, opts: &GlobalOpts) -> Result<Option<crate::cli::C
                     .default(0)
                     .interact(),
             )?;
+            let source_labels: Vec<&str> = TrackerSource::ALL
+                .iter()
+                .map(|source| source.label())
+                .collect();
+            let picked_sources = prompt(
+                MultiSelect::new()
+                    .with_prompt("Tracker sources (none selected = all)")
+                    .items(&source_labels)
+                    .defaults(&[true, true, true])
+                    .interact(),
+            )?;
+            let sources: Vec<TrackerSource> = picked_sources
+                .iter()
+                .map(|index| TrackerSource::ALL[*index])
+                .collect();
             // The hidden-history scan fans out per stream, so large
             // histories confirm like bruteforce ranges do.
             let yes = prompt(
@@ -312,6 +327,7 @@ fn build_command(choice: Menu, opts: &GlobalOpts) -> Result<Option<crate::cli::C
                 video_type: VideoType::ALL[picked],
                 yes,
                 months: month_options[picked_months],
+                sources,
             }))
         }
         Menu::Fix => {

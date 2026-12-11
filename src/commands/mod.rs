@@ -86,12 +86,16 @@ pub async fn execute_command(
             video_type,
             yes,
             months,
+            sources,
         } => {
+            let tracker_sources: Vec<crate::twitch::tracker::TrackerSource> =
+                sources.iter().copied().map(Into::into).collect();
             let target = vods::VodsTarget {
                 username: &username,
                 video_type,
                 yes,
                 months,
+                sources: &tracker_sources,
             };
             vods::execute(client, target, opts).await
         }

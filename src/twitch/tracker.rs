@@ -809,6 +809,26 @@ pub async fn fetch_channel_history(
     .await
 }
 
+/// One tracker history source that can be selected or disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackerSource {
+    /// SullyGnome streams table.
+    Sullygnome,
+    /// StreamsCharts listing and overview.
+    Streamscharts,
+    /// TwitchTracker listing page.
+    Twitchtracker,
+}
+
+impl TrackerSource {
+    /// Whether this source is enabled by a selection list.
+    ///
+    /// An empty selection enables every source.
+    fn enabled(self, selected: &[TrackerSource]) -> bool {
+        selected.is_empty() || selected.contains(&self)
+    }
+}
+
 /// Site roots for the three tracker history sources.
 #[derive(Debug, Clone, Copy)]
 pub struct TrackerBases<'a> {
@@ -818,6 +838,8 @@ pub struct TrackerBases<'a> {
     pub streamscharts: &'a str,
     /// TwitchTracker root.
     pub twitchtracker: &'a str,
+    /// Selected sources; empty means all three.
+    pub sources: &'a [TrackerSource],
 }
 
 /// Merged hidden-stream history from every tracker source.
@@ -897,12 +919,14 @@ pub fn merge_streams(primary: &[TrackerStream], secondary: &[TrackerStream]) -> 
 /// SullyGnome combines), otherwise its full paged history with the
 /// overview as fallback. TwitchTracker is a rescue source: attempted on
 /// its first listing page only when neither of the others produced a
-/// full history. All streams merge deduped by broadcast ID.
+/// full history. All streams merge deduped by broadcast ID. Sources the
+/// user disabled are skipped entirely and record no error.
 ///
 /// # Arguments
 ///
 /// * `client` - Shared HTTP client.
-/// * `bases` - Site roots, so tests can point at loopback servers.
+/// * `bases` - Site roots and source selection, so tests can point at
+///   loopback servers.
 /// * `username` - Channel login name (already lowercased).
 /// * `since` - Earliest start timestamp to keep.
 /// * `cookies` - StreamsCharts cookie header value, if configured.
@@ -913,8 +937,8 @@ pub fn merge_streams(primary: &[TrackerStream], secondary: &[TrackerStream]) -> 
 ///
 /// # Errors
 ///
-/// Returns an error only when every source failed; partially available
-/// history still succeeds with the failures recorded in
+/// Returns an error only when every enabled source failed; partially
+/// available history still succeeds with the failures recorded in
 /// [`HiddenHistory::source_errors`].
 pub async fn fetch_hidden_history_from(
     client: &Client,
@@ -929,20 +953,24 @@ pub async fn fetch_hidden_history_from(
 
     let mut sully_count = 0_usize;
     let mut sully_ok = false;
-    match sully::fetch_history_from(client, bases.sully, username, since).await {
-        Ok(history) => {
-            sully_ok = true;
-            sully_count = history.streams.len();
-            truncated |= history.truncated_by_page_limit;
-            merged = merge_streams(&merged, &history.streams);
+    if TrackerSource::Sullygnome.enabled(bases.sources) {
+        match sully::fetch_history_from(client, bases.sully, username, since).await {
+            Ok(history) => {
+                sully_ok = true;
+                sully_count = history.streams.len();
+                truncated |= history.truncated_by_page_limit;
+                merged = merge_streams(&merged, &history.streams);
+            }
+            Err(error) => source_errors.push(format!("SullyGnome history unavailable: {error:#}")),
         }
-        Err(error) => source_errors.push(format!("SullyGnome history unavailable: {error:#}")),
     }
 
     let mut streamscharts_count = 0_usize;
     let mut streamscharts_overview_only = false;
     let mut streamscharts_ok = false;
-    if sully_count > 0 {
+    if !TrackerSource::Streamscharts.enabled(bases.sources) {
+        // Disabled by the user: contribute nothing, record nothing.
+    } else if sully_count > 0 {
         match fetch_channel_streams_from(client, bases.streamscharts, username, cookies).await {
             Ok(recent) => {
                 streamscharts_ok = true;
@@ -982,8 +1010,9 @@ pub async fn fetch_hidden_history_from(
     // SullyGnome produced a history or the full StreamsCharts listing
     // answered. Attempt it when nothing full answered (empty merge or
     // StreamsCharts fell back to its overview).
-    let twitchtracker_attempted =
-        sully_count == 0 && (merged.is_empty() || streamscharts_overview_only);
+    let twitchtracker_attempted = TrackerSource::Twitchtracker.enabled(bases.sources)
+        && sully_count == 0
+        && (merged.is_empty() || streamscharts_overview_only);
     if twitchtracker_attempted {
         match twitchtracker::fetch_recent_streams_from(client, bases.twitchtracker, username, since)
             .await
@@ -1026,6 +1055,7 @@ pub async fn fetch_hidden_history_from(
 /// * `username` - Channel login name (already lowercased).
 /// * `since` - Earliest start timestamp to keep.
 /// * `cookies` - StreamsCharts cookie header value, if configured.
+/// * `sources` - Enabled tracker sources; empty means all three.
 ///
 /// # Returns
 ///
@@ -1033,17 +1063,19 @@ pub async fn fetch_hidden_history_from(
 ///
 /// # Errors
 ///
-/// Returns an error only when every source failed.
+/// Returns an error only when every enabled source failed.
 pub async fn fetch_hidden_history(
     client: &Client,
     username: &str,
     since: i64,
     cookies: Option<&str>,
+    sources: &[TrackerSource],
 ) -> Result<HiddenHistory> {
     let bases = TrackerBases {
         sully: "https://sullygnome.com",
         streamscharts: "https://streamscharts.com",
         twitchtracker: "https://twitchtracker.com",
+        sources,
     };
     fetch_hidden_history_from(client, &bases, username, since, cookies).await
 }
@@ -1585,6 +1617,7 @@ mod tests {
             sully: &sully_base,
             streamscharts: &streamscharts_base,
             twitchtracker: &twitchtracker_base,
+            sources: &[],
         };
         let client = Client::new();
         let history = fetch_hidden_history_from(&client, &bases, "u", 0, None)
@@ -1618,6 +1651,7 @@ mod tests {
             sully: &sully_base,
             streamscharts: &streamscharts_base,
             twitchtracker: &twitchtracker_base,
+            sources: &[],
         };
         let client = Client::new();
         let history = fetch_hidden_history_from(&client, &bases, "u", 0, None)
@@ -1644,6 +1678,7 @@ mod tests {
             sully: &sully_base,
             streamscharts: &streamscharts_base,
             twitchtracker: &twitchtracker_base,
+            sources: &[],
         };
         let client = Client::new();
         let history = fetch_hidden_history_from(&client, &bases, "u", 0, None)
@@ -1664,6 +1699,7 @@ mod tests {
             sully: &sully_base,
             streamscharts: &streamscharts_base,
             twitchtracker: &twitchtracker_base,
+            sources: &[],
         };
         let client = Client::new();
         let error = fetch_hidden_history_from(&client, &bases, "u", 0, None)
@@ -1675,5 +1711,85 @@ mod tests {
             message.contains("TwitchTracker"),
             "names sources: {message}"
         );
+    }
+
+    #[test]
+    fn tracker_source_empty_selection_enables_all() {
+        assert!(TrackerSource::Sullygnome.enabled(&[]));
+        assert!(TrackerSource::Streamscharts.enabled(&[]));
+        assert!(TrackerSource::Twitchtracker.enabled(&[]));
+        let only_sully = [TrackerSource::Sullygnome];
+        assert!(TrackerSource::Sullygnome.enabled(&only_sully));
+        assert!(!TrackerSource::Streamscharts.enabled(&only_sully));
+    }
+
+    #[tokio::test]
+    async fn hidden_history_honors_source_selection() {
+        // SullyGnome would succeed, but only StreamsCharts is selected:
+        // its listing is guarded, so the overview fallback answers.
+        let sully_base = serve_routed(vec![
+            (
+                "channeltables",
+                r#"{"recordsTotal":1,"data":[{"streamId":901,"startDateTime":"2026-12-09T12:00:00Z"}]}"#,
+                200,
+            ),
+            (
+                "/channel/u",
+                "SullyJS.Tables.CreateChannelStreams('channelStreams', '90', 1, 'desc', '12345', '');",
+                200,
+            ),
+        ]);
+        let streamscharts_base = serve_routed(vec![
+            ("/streams", "", 403),
+            ("/channels/u", CHANNEL_FIXTURE, 200),
+        ]);
+        let twitchtracker_base = serve_routed(vec![("/", "", 403)]);
+        let bases = TrackerBases {
+            sully: &sully_base,
+            streamscharts: &streamscharts_base,
+            twitchtracker: &twitchtracker_base,
+            sources: &[TrackerSource::Streamscharts],
+        };
+        let client = Client::new();
+        let history = fetch_hidden_history_from(&client, &bases, "u", 0, None)
+            .await
+            .expect("selected source history works");
+        assert_eq!(history.sully_count, 0);
+        assert!(!history.twitchtracker_attempted);
+        assert_eq!(history.streams.len(), 2);
+        assert!(history.streamscharts_overview_only);
+        assert!(history.source_errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn hidden_history_sully_only_skips_streamscharts() {
+        let sully_base = serve_routed(vec![
+            (
+                "channeltables",
+                r#"{"recordsTotal":1,"data":[{"streamId":901,"startDateTime":"2026-12-09T12:00:00Z"}]}"#,
+                200,
+            ),
+            (
+                "/channel/u",
+                "SullyJS.Tables.CreateChannelStreams('channelStreams', '90', 1, 'desc', '12345', '');",
+                200,
+            ),
+        ]);
+        let streamscharts_base = serve_routed(vec![("/", "", 403)]);
+        let twitchtracker_base = serve_routed(vec![("/", "", 403)]);
+        let bases = TrackerBases {
+            sully: &sully_base,
+            streamscharts: &streamscharts_base,
+            twitchtracker: &twitchtracker_base,
+            sources: &[TrackerSource::Sullygnome],
+        };
+        let client = Client::new();
+        let history = fetch_hidden_history_from(&client, &bases, "u", 0, None)
+            .await
+            .expect("sully-only history works");
+        assert_eq!(history.sully_count, 1);
+        assert_eq!(history.streamscharts_count, 0);
+        assert_eq!(history.streams.len(), 1);
+        assert!(history.source_errors.is_empty());
     }
 }

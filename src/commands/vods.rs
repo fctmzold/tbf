@@ -328,6 +328,8 @@ pub struct VodsTarget<'a> {
     pub yes: bool,
     /// Months of tracker history to scan for hidden VODs.
     pub months: u32,
+    /// Enabled tracker sources; empty means all three.
+    pub sources: &'a [tracker::TrackerSource],
 }
 
 /// List a channel's VODs with playable playlist links.
@@ -359,6 +361,7 @@ pub async fn execute(
         video_type,
         yes,
         months,
+        sources,
     } = target;
     let username = username.to_lowercase();
     eprintln!("Fetching VOD list for '{username}'...");
@@ -473,6 +476,7 @@ pub async fn execute(
         &username,
         tracker::history_cutoff_months(chrono::Utc::now().timestamp(), months),
         opts.tracker_cookies().as_deref(),
+        sources,
     )
     .await
     {

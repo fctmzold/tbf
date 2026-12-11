@@ -223,6 +223,45 @@ impl VideoType {
     }
 }
 
+/// Tracker sources for the hidden-history phase of `vods`.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackerSource {
+    /// SullyGnome streams table.
+    Sullygnome,
+    /// StreamsCharts listing and overview.
+    Streamscharts,
+    /// TwitchTracker listing page (rescue source by default).
+    Twitchtracker,
+}
+
+impl TrackerSource {
+    /// All variants in menu order.
+    pub const ALL: [TrackerSource; 3] = [
+        TrackerSource::Sullygnome,
+        TrackerSource::Streamscharts,
+        TrackerSource::Twitchtracker,
+    ];
+
+    /// Lowercase name for menus and output.
+    pub fn label(self) -> &'static str {
+        match self {
+            TrackerSource::Sullygnome => "sullygnome",
+            TrackerSource::Streamscharts => "streamscharts",
+            TrackerSource::Twitchtracker => "twitchtracker",
+        }
+    }
+}
+
+impl From<TrackerSource> for crate::twitch::tracker::TrackerSource {
+    fn from(source: TrackerSource) -> Self {
+        match source {
+            TrackerSource::Sullygnome => crate::twitch::tracker::TrackerSource::Sullygnome,
+            TrackerSource::Streamscharts => crate::twitch::tracker::TrackerSource::Streamscharts,
+            TrackerSource::Twitchtracker => crate::twitch::tracker::TrackerSource::Twitchtracker,
+        }
+    }
+}
+
 /// Twitch Broadcast Finder command-line arguments.
 #[derive(Parser, Debug)]
 #[command(author, version, about = "Twitch Broadcast Finder", long_about = None)]
@@ -318,6 +357,11 @@ pub enum Commands {
             value_parser = clap::value_parser!(u32).range(1..=24)
         )]
         months: u32,
+        /// Tracker sources for hidden history, comma-separated or
+        /// repeatable. Empty (default) enables all three. Applies only to
+        /// `vods`; `link` always uses StreamsCharts.
+        #[arg(long = "source", value_delimiter = ',')]
+        sources: Vec<TrackerSource>,
     },
     /// Fix an unplayable unmuted VOD playlist.
     Fix {
@@ -409,6 +453,39 @@ mod tests {
 
         assert!(Cli::try_parse_from(["tbf", "vods", "user", "--months", "0"]).is_err());
         assert!(Cli::try_parse_from(["tbf", "vods", "user", "--months", "25"]).is_err());
+    }
+
+    #[test]
+    fn vods_sources_parse_csv_and_repeated() {
+        let cli = Cli::try_parse_from(["tbf", "vods", "user"]).expect("default sources parse");
+        let Some(Commands::Vods { sources, .. }) = cli.command else {
+            panic!("expected vods command");
+        };
+        assert!(sources.is_empty(), "empty selection means all sources");
+
+        let cli = Cli::try_parse_from([
+            "tbf",
+            "vods",
+            "user",
+            "--source",
+            "sullygnome,streamscharts",
+            "--source",
+            "twitchtracker",
+        ])
+        .expect("explicit sources parse");
+        let Some(Commands::Vods { sources, .. }) = cli.command else {
+            panic!("expected vods command");
+        };
+        assert_eq!(
+            sources,
+            [
+                TrackerSource::Sullygnome,
+                TrackerSource::Streamscharts,
+                TrackerSource::Twitchtracker,
+            ]
+        );
+
+        assert!(Cli::try_parse_from(["tbf", "vods", "user", "--source", "bogus"]).is_err());
     }
 
     #[test]

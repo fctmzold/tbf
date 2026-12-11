@@ -147,6 +147,7 @@ fn parse_page(body: &str, since: i64) -> Option<StreamsPage> {
             id,
             label: format_utc(base_timestamp),
             base_timestamp,
+            precision: crate::twitch::tracker::StartPrecision::Exact,
         });
     }
     Some(StreamsPage { total, streams })
@@ -315,6 +316,10 @@ mod tests {
             [111, 222]
         );
         assert_eq!(streams[1].base_timestamp, 1767312000);
+        assert_eq!(
+            streams[0].precision,
+            crate::twitch::tracker::StartPrecision::Exact
+        );
         assert!(parse_streams_json("not json", 0).is_empty());
     }
 

@@ -31,6 +31,46 @@ const HIDDEN_EARLY: u64 = 900;
 /// meaningfully later than the tracker's first datapoint.
 const HIDDEN_LATE: u64 = 60;
 
+/// Seconds scanned either side of a second-precision (exact) start.
+///
+/// SullyGnome's `started_at` matched the known DVR start to the second in
+/// the spinahalina case (1790181753), where the StreamsCharts label was
+/// 447s late, so exact starts need only a small window for clock and
+/// segment-boundary slack.
+const EXACT_EARLY: u64 = 120;
+/// Seconds scanned after an exact start.
+const EXACT_LATE: u64 = 120;
+
+/// Scan window `(early, late)` in seconds for one tracker start precision.
+///
+/// # Arguments
+///
+/// * `precision` - Precision of the stream's recorded start.
+///
+/// # Returns
+///
+/// Seconds scanned before and after the recorded start.
+fn hidden_window(precision: tracker::StartPrecision) -> (u64, u64) {
+    match precision {
+        tracker::StartPrecision::Exact => (EXACT_EARLY, EXACT_LATE),
+        tracker::StartPrecision::MinuteLabel => (HIDDEN_EARLY, HIDDEN_LATE),
+    }
+}
+
+/// Number of timestamps scanned for one start precision.
+///
+/// # Arguments
+///
+/// * `precision` - Precision of the stream's recorded start.
+///
+/// # Returns
+///
+/// `early + late + 1` for the precision's window.
+fn hidden_window_len(precision: tracker::StartPrecision) -> u64 {
+    let (early, late) = hidden_window(precision);
+    early.saturating_add(late).saturating_add(1)
+}
+
 /// Resolve one video to its playable variant playlists.
 ///
 /// A 403 means the video is restricted and yields `None`; other failures
@@ -163,14 +203,18 @@ fn print_video_with_variants(
 ///
 /// # Arguments
 ///
-/// * `streams` - Tracker streams to probe.
+/// * `streams` - Tracker streams to probe, each with its start precision.
 /// * `hosts` - CDN hosts probed per timestamp.
 ///
 /// # Returns
 ///
 /// Approximate probe count for the confirmation gate.
-fn hidden_estimate(streams: u64, hosts: u64) -> u64 {
-    streams.saturating_mul((HIDDEN_EARLY + HIDDEN_LATE + 1).saturating_mul(hosts.max(1)))
+fn hidden_estimate(streams: &[tracker::TrackerStream], hosts: u64) -> u64 {
+    streams
+        .iter()
+        .map(|stream| hidden_window_len(stream.precision))
+        .fold(0_u64, u64::saturating_add)
+        .saturating_mul(hosts.max(1))
 }
 
 /// Inputs for one hidden-stream scan.
@@ -452,7 +496,7 @@ pub async fn execute(
             // Count before iterating: months of history fan out to thousands
             // of probes per stream, so large histories need confirmation
             // exactly like bruteforce ranges do.
-            let estimate = hidden_estimate(streams.len() as u64, prober.host_count() as u64);
+            let estimate = hidden_estimate(&streams, prober.host_count() as u64);
             if !yes && estimate > CONFIRM_THRESHOLD {
                 // Public hits already printed stay hits: refusing here must
                 // not turn them into an error exit.
@@ -469,12 +513,14 @@ pub async fn execute(
             }
             if !streams.is_empty() {
                 eprintln!(
-                    "Probing {} streams from the last {} months for hidden DVR playlists (-{HIDDEN_EARLY}s/+{HIDDEN_LATE}s)...",
+                    "Probing {} streams from the last {} months for hidden DVR playlists around their tracker starts...",
                     streams.len(),
                     tracker::HISTORY_MONTHS,
                 );
-                let window_total =
-                    (streams.len() as u64).saturating_mul(HIDDEN_EARLY + HIDDEN_LATE + 1);
+                let window_total = streams
+                    .iter()
+                    .map(|stream| hidden_window_len(stream.precision))
+                    .fold(0_u64, u64::saturating_add);
                 let hidden_progress = scanning_progress(
                     window_total,
                     "Probing hidden DVR playlists...",
@@ -490,13 +536,14 @@ pub async fn execute(
                         hidden_progress.as_ref(),
                         format!("Probing hidden stream {} ({})...", stream.id, stream.label),
                     );
+                    let (early, late) = hidden_window(stream.precision);
                     let target = HiddenTarget {
                         prober: &prober,
                         username: &username,
                         id: stream.id,
                         base: stream.base_timestamp,
-                        early: HIDDEN_EARLY,
-                        late: HIDDEN_LATE,
+                        early,
+                        late,
                         tasks,
                         progress: hidden_progress.clone(),
                     };
@@ -632,11 +679,42 @@ mod tests {
 
     #[test]
     fn hidden_estimate_counts_history_probes() {
-        // Five recent streams stay under the threshold (chunked only).
-        assert_eq!(hidden_estimate(5, 4), 5 * 961 * 4);
-        assert!(hidden_estimate(5, 4) <= CONFIRM_THRESHOLD);
-        // Three months of daily streams need confirmation.
-        assert!(hidden_estimate(90, 4) > CONFIRM_THRESHOLD);
+        fn stream(precision: tracker::StartPrecision) -> tracker::TrackerStream {
+            tracker::TrackerStream {
+                id: 1,
+                label: String::new(),
+                base_timestamp: 0,
+                precision,
+            }
+        }
+        // Five recent minute-label streams stay under the threshold
+        // (chunked only): 5 * 961 * 4 hosts.
+        let five_labels: Vec<_> = (0..5)
+            .map(|_| stream(tracker::StartPrecision::MinuteLabel))
+            .collect();
+        assert_eq!(hidden_estimate(&five_labels, 4), 5 * 961 * 4);
+        assert!(hidden_estimate(&five_labels, 4) <= CONFIRM_THRESHOLD);
+        // Three months of daily minute-label streams need confirmation.
+        let ninety_labels: Vec<_> = (0..90)
+            .map(|_| stream(tracker::StartPrecision::MinuteLabel))
+            .collect();
+        assert!(hidden_estimate(&ninety_labels, 4) > CONFIRM_THRESHOLD);
+        // Exact starts scan a far smaller window per stream.
+        let ninety_exact: Vec<_> = (0..90)
+            .map(|_| stream(tracker::StartPrecision::Exact))
+            .collect();
+        assert_eq!(
+            hidden_estimate(&ninety_exact, 4),
+            90 * (EXACT_EARLY + EXACT_LATE + 1) * 4
+        );
+        assert!(hidden_estimate(&ninety_exact, 4) < hidden_estimate(&ninety_labels, 4));
+        // Mixed histories sum per-stream windows.
+        let mut mixed = five_labels.clone();
+        mixed.push(stream(tracker::StartPrecision::Exact));
+        assert_eq!(
+            hidden_estimate(&mixed, 4),
+            hidden_estimate(&five_labels, 4) + (EXACT_EARLY + EXACT_LATE + 1) * 4
+        );
     }
 
     #[test]

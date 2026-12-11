@@ -123,6 +123,9 @@ pub fn parse_channel_streams(html: &str, username: &str, since: i64) -> Vec<Trac
                 id: *id,
                 label: html[stamp_pos..stamp_pos + 19].to_string(),
                 base_timestamp: timestamp,
+                // TwitchTracker listing times are unverified against real
+                // DVR starts, so they keep the wide label window.
+                precision: crate::twitch::tracker::StartPrecision::MinuteLabel,
             });
         }
     }

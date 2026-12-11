@@ -31,3 +31,21 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system deps (mold linker)
+        run: sudo apt-get update && sudo apt-get install -y clang mold pkg-config libssl-dev
+
+      - name: Install Rust 1.88 (declared MSRV)
+        uses: dtolnay/rust-toolchain@1.88
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+
+      - name: Test on MSRV
+        run: cargo test --locked

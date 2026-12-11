@@ -4,6 +4,19 @@ use reqwest::Client;
 use crate::twitch::retry::{Failure, check_http_status, classify_request, with_retry};
 use crate::twitch::{sully, twitchtracker};
 
+/// How precisely a tracker records a stream start.
+///
+/// The hidden-DVR scan window depends on it: second-precision starts sit
+/// seconds from the real DVR start, while minute-precision labels can be
+/// many minutes late (polling plus truncation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartPrecision {
+    /// Second-precision start time (SullyGnome `started_at`).
+    Exact,
+    /// Minute-precision displayed label (StreamsCharts, TwitchTracker).
+    MinuteLabel,
+}
+
 /// One recent stream from a StreamsCharts channel page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackerStream {
@@ -13,6 +26,8 @@ pub struct TrackerStream {
     pub label: String,
     /// Start timestamp parsed from the label as UTC seconds.
     pub base_timestamp: i64,
+    /// Precision of the recorded start, sizing the scan window.
+    pub precision: StartPrecision,
 }
 
 /// Check whether a `title` attribute could be a tracker start label.
@@ -330,6 +345,7 @@ pub fn parse_channel_streams(html: &str, now: i64) -> Vec<TrackerStream> {
                 id: *id,
                 label,
                 base_timestamp,
+                precision: StartPrecision::MinuteLabel,
             });
         }
     }
@@ -801,12 +817,12 @@ pub struct HiddenHistory {
 /// # Examples
 ///
 /// ```
-/// use tbf_new::twitch::tracker::{TrackerStream, merge_streams};
+/// use tbf_new::twitch::tracker::{StartPrecision, TrackerStream, merge_streams};
 ///
-/// let primary = vec![TrackerStream { id: 11, label: "a".to_string(), base_timestamp: 300 }];
+/// let primary = vec![TrackerStream { id: 11, label: "a".to_string(), base_timestamp: 300, precision: StartPrecision::Exact }];
 /// let secondary = vec![
-///     TrackerStream { id: 11, label: "b".to_string(), base_timestamp: 300 },
-///     TrackerStream { id: 22, label: "c".to_string(), base_timestamp: 400 },
+///     TrackerStream { id: 11, label: "b".to_string(), base_timestamp: 300, precision: StartPrecision::Exact },
+///     TrackerStream { id: 22, label: "c".to_string(), base_timestamp: 400, precision: StartPrecision::Exact },
 /// ];
 /// let merged = merge_streams(&primary, &secondary);
 /// assert_eq!(merged.len(), 2);
@@ -1012,6 +1028,7 @@ mod tests {
         assert_eq!(streams[0].id, 318810661733);
         assert_eq!(streams[0].label, "03 Oct, 16:35");
         assert_eq!(streams[0].base_timestamp, 1791045300);
+        assert_eq!(streams[0].precision, StartPrecision::MinuteLabel);
         assert_eq!(streams[1].id, 317016222164);
     }
 
@@ -1447,11 +1464,13 @@ mod tests {
                 id: 11,
                 label: "primary".to_string(),
                 base_timestamp: 100,
+                precision: StartPrecision::Exact,
             },
             TrackerStream {
                 id: 22,
                 label: "p22".to_string(),
                 base_timestamp: 300,
+                precision: StartPrecision::Exact,
             },
         ];
         let secondary = vec![
@@ -1459,11 +1478,13 @@ mod tests {
                 id: 11,
                 label: "secondary".to_string(),
                 base_timestamp: 100,
+                precision: StartPrecision::MinuteLabel,
             },
             TrackerStream {
                 id: 33,
                 label: "s33".to_string(),
                 base_timestamp: 200,
+                precision: StartPrecision::MinuteLabel,
             },
         ];
         let merged = merge_streams(&primary, &secondary);

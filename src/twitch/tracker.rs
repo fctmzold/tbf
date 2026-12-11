@@ -831,6 +831,9 @@ pub struct HiddenHistory {
     pub streamscharts_count: usize,
     /// Streams fetched from TwitchTracker before merging.
     pub twitchtracker_count: usize,
+    /// Whether TwitchTracker was attempted at all. It is a rescue source,
+    /// skipped when SullyGnome or a full StreamsCharts listing answered.
+    pub twitchtracker_attempted: bool,
     /// Whether StreamsCharts contributed only its recent overview table
     /// and no other source produced streams.
     pub streamscharts_overview_only: bool,
@@ -892,8 +895,9 @@ pub fn merge_streams(primary: &[TrackerStream], secondary: &[TrackerStream]) -> 
 /// contributes: only its recent overview table when SullyGnome already
 /// produced a history (the overview separates reconnect-split segments
 /// SullyGnome combines), otherwise its full paged history with the
-/// overview as fallback. TwitchTracker is attempted best-effort on its
-/// first listing page. All streams merge deduped by broadcast ID.
+/// overview as fallback. TwitchTracker is a rescue source: attempted on
+/// its first listing page only when neither of the others produced a
+/// full history. All streams merge deduped by broadcast ID.
 ///
 /// # Arguments
 ///
@@ -973,15 +977,26 @@ pub async fn fetch_hidden_history_from(
 
     let mut twitchtracker_count = 0_usize;
     let mut twitchtracker_ok = false;
-    match twitchtracker::fetch_recent_streams_from(client, bases.twitchtracker, username, since)
-        .await
-    {
-        Ok(streams) => {
-            twitchtracker_ok = true;
-            twitchtracker_count = streams.len();
-            merged = merge_streams(&merged, &streams);
+    // TwitchTracker sits behind bot protection and usually only repeats
+    // recent streams, so it is a rescue source: skip it entirely when
+    // SullyGnome produced a history or the full StreamsCharts listing
+    // answered. Attempt it when nothing full answered (empty merge or
+    // StreamsCharts fell back to its overview).
+    let twitchtracker_attempted =
+        sully_count == 0 && (merged.is_empty() || streamscharts_overview_only);
+    if twitchtracker_attempted {
+        match twitchtracker::fetch_recent_streams_from(client, bases.twitchtracker, username, since)
+            .await
+        {
+            Ok(streams) => {
+                twitchtracker_ok = true;
+                twitchtracker_count = streams.len();
+                merged = merge_streams(&merged, &streams);
+            }
+            Err(error) => {
+                source_errors.push(format!("TwitchTracker history unavailable: {error:#}"))
+            }
         }
-        Err(error) => source_errors.push(format!("TwitchTracker history unavailable: {error:#}")),
     }
 
     if !sully_ok && !streamscharts_ok && !twitchtracker_ok {
@@ -992,6 +1007,7 @@ pub async fn fetch_hidden_history_from(
         sully_count,
         streamscharts_count,
         twitchtracker_count,
+        twitchtracker_attempted,
         streamscharts_overview_only: streamscharts_overview_only
             && sully_count == 0
             && twitchtracker_count == 0,
@@ -1577,6 +1593,7 @@ mod tests {
         assert_eq!(history.sully_count, 2);
         assert_eq!(history.streamscharts_count, 2);
         assert_eq!(history.twitchtracker_count, 0);
+        assert!(!history.twitchtracker_attempted);
         assert!(!history.streamscharts_overview_only);
         assert!(history.source_errors.is_empty());
         assert_eq!(
@@ -1609,6 +1626,33 @@ mod tests {
         assert_eq!(history.sully_count, 0);
         assert_eq!(history.streams.len(), 2);
         assert!(history.streamscharts_overview_only);
+    }
+
+    #[tokio::test]
+    async fn hidden_history_twitchtracker_rescues_overview_only() {
+        let sully_base = serve_routed(vec![]);
+        let streamscharts_base = serve_routed(vec![
+            ("/streams", "", 403),
+            ("/channels/u", CHANNEL_FIXTURE, 200),
+        ]);
+        let twitchtracker_base = serve_routed(vec![(
+            "/streams",
+            r#"<a href="/u/streams/777">s</a><span>2026-12-01 00:00:00</span>"#,
+            200,
+        )]);
+        let bases = TrackerBases {
+            sully: &sully_base,
+            streamscharts: &streamscharts_base,
+            twitchtracker: &twitchtracker_base,
+        };
+        let client = Client::new();
+        let history = fetch_hidden_history_from(&client, &bases, "u", 0, None)
+            .await
+            .expect("rescue history works");
+        assert!(history.twitchtracker_attempted);
+        assert_eq!(history.twitchtracker_count, 1);
+        assert!(!history.streamscharts_overview_only);
+        assert!(history.streams.iter().any(|stream| stream.id == 777));
     }
 
     #[tokio::test]

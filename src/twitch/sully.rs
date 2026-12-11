@@ -1,8 +1,7 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use reqwest::Client;
 
-use crate::twitch::retry::{Failure, check_http_status, classify_request, with_retry};
-use crate::twitch::tracker::TrackerStream;
+use crate::twitch::tracker::{TrackerStream, fetch_tracker_page};
 use crate::util::format_utc;
 
 /// Rows requested per SullyGnome API page.
@@ -153,31 +152,6 @@ fn parse_page(body: &str, since: i64) -> Option<StreamsPage> {
     Some(StreamsPage { total, streams })
 }
 
-/// Fetch one SullyGnome page body.
-///
-/// A 404 (unknown channel) yields an empty body; other failures are errors.
-/// Pagination stop decisions belong to the caller.
-async fn fetch_page(client: &Client, url: &str, username: &str) -> Result<String> {
-    with_retry(
-        || async {
-            let response = client.get(url).send().await.map_err(classify_request)?;
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                return Ok(String::new());
-            }
-            check_http_status(response.status())?;
-            response.text().await.map_err(|error| {
-                (
-                    Failure::Permanent,
-                    anyhow::anyhow!("Failed to read SullyGnome page: {error}"),
-                )
-            })
-        },
-        3,
-    )
-    .await
-    .with_context(|| format!("SullyGnome request for '{username}' failed"))
-}
-
 /// Streams table API URL for one page of a channel history.
 fn streams_api_url(base_url: &str, range: i64, channel_id: u64, start: usize) -> String {
     format!(
@@ -220,7 +194,7 @@ pub async fn fetch_history_from(
     let range = range_preset(days_needed);
     let base = base_url.trim_end_matches('/');
     let page_url = format!("{base}/channel/{username}/{range}/streams");
-    let html = fetch_page(client, &page_url, username).await?;
+    let html = fetch_tracker_page(client, &page_url, None, "SullyGnome", username).await?;
     if html.is_empty() {
         return Ok(SullyHistory {
             streams: Vec::new(),
@@ -236,7 +210,7 @@ pub async fn fetch_history_from(
     for page in 0..MAX_PAGES {
         let start = page.saturating_mul(PAGE_LENGTH);
         let url = streams_api_url(base_url, range, channel_id, start);
-        let body = fetch_page(client, &url, username).await?;
+        let body = fetch_tracker_page(client, &url, None, "SullyGnome", username).await?;
         if body.is_empty() {
             break;
         }

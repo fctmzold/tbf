@@ -1,8 +1,7 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use reqwest::Client;
 
-use crate::twitch::retry::{Failure, check_http_status, classify_request, with_retry};
-use crate::twitch::tracker::TrackerStream;
+use crate::twitch::tracker::{TrackerStream, fetch_tracker_page};
 
 /// Find `/{username}/streams/<digits>` links with their page offsets.
 ///
@@ -161,24 +160,7 @@ pub async fn fetch_recent_streams_from(
     since: i64,
 ) -> Result<Vec<TrackerStream>> {
     let url = format!("{}/{username}/streams", base_url.trim_end_matches('/'));
-    let body = with_retry(
-        || async {
-            let response = client.get(&url).send().await.map_err(classify_request)?;
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                return Ok(String::new());
-            }
-            check_http_status(response.status())?;
-            response.text().await.map_err(|error| {
-                (
-                    Failure::Permanent,
-                    anyhow::anyhow!("Failed to read TwitchTracker page: {error}"),
-                )
-            })
-        },
-        3,
-    )
-    .await
-    .with_context(|| format!("TwitchTracker request for '{username}' failed"))?;
+    let body = fetch_tracker_page(client, &url, None, "TwitchTracker", username).await?;
     Ok(parse_channel_streams(&body, username, since))
 }
 

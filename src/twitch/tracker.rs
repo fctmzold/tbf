@@ -387,16 +387,34 @@ fn channel_url(base_url: &str, username: &str) -> String {
 ///
 /// Returns an error when the request fails at the transport level or a
 /// non-404 status arrives.
-pub async fn fetch_channel_streams_from(
+/// Fetch one tracker page body with retries.
+///
+/// # Arguments
+///
+/// * `client` - Shared HTTP client.
+/// * `url` - Page URL to fetch.
+/// * `cookies` - Cookie header value for bot-guarded pages, if configured.
+/// * `site` - Tracker name used in error messages.
+/// * `username` - Channel login name, used in error messages.
+///
+/// # Returns
+///
+/// Raw page body; empty when the site answers 404 (unknown channel).
+///
+/// # Errors
+///
+/// Returns an error when the request fails at the transport level or a
+/// non-404 status arrives.
+pub(crate) async fn fetch_tracker_page(
     client: &Client,
-    base_url: &str,
-    username: &str,
+    url: &str,
     cookies: Option<&str>,
-) -> Result<Vec<TrackerStream>> {
-    let url = channel_url(base_url, username);
-    let body = with_retry(
+    site: &str,
+    username: &str,
+) -> Result<String> {
+    with_retry(
         || async {
-            let request = with_tracker_cookies(client.get(&url), cookies)?;
+            let request = with_tracker_cookies(client.get(url), cookies)?;
             let response = request.send().await.map_err(classify_request)?;
             if response.status() == reqwest::StatusCode::NOT_FOUND {
                 return Ok(String::new());
@@ -404,15 +422,25 @@ pub async fn fetch_channel_streams_from(
             check_http_status(response.status())?;
             response.text().await.map_err(|error| {
                 (
-                    crate::twitch::retry::Failure::Permanent,
-                    anyhow::anyhow!("Failed to read tracker page: {error}"),
+                    Failure::Permanent,
+                    anyhow::anyhow!("Failed to read {site} page: {error}"),
                 )
             })
         },
         3,
     )
     .await
-    .with_context(|| format!("StreamsCharts request for '{username}' failed"))?;
+    .with_context(|| format!("{site} request for '{username}' failed"))
+}
+
+pub async fn fetch_channel_streams_from(
+    client: &Client,
+    base_url: &str,
+    username: &str,
+    cookies: Option<&str>,
+) -> Result<Vec<TrackerStream>> {
+    let url = channel_url(base_url, username);
+    let body = fetch_tracker_page(client, &url, cookies, "StreamsCharts", username).await?;
     let now = chrono::Utc::now().timestamp();
     Ok(parse_channel_streams(&body, now))
 }
@@ -614,25 +642,7 @@ async fn fetch_history_page(
     username: &str,
     cookies: Option<&str>,
 ) -> Result<String> {
-    with_retry(
-        || async {
-            let request = with_tracker_cookies(client.get(url), cookies)?;
-            let response = request.send().await.map_err(classify_request)?;
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                return Ok(String::new());
-            }
-            check_http_status(response.status())?;
-            response.text().await.map_err(|error| {
-                (
-                    crate::twitch::retry::Failure::Permanent,
-                    anyhow::anyhow!("Failed to read tracker page: {error}"),
-                )
-            })
-        },
-        3,
-    )
-    .await
-    .with_context(|| format!("StreamsCharts request for '{username}' failed"))
+    fetch_tracker_page(client, url, cookies, "StreamsCharts", username).await
 }
 
 /// A channel's stream history from StreamsCharts.

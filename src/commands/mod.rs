@@ -85,7 +85,16 @@ pub async fn execute_command(
             username,
             video_type,
             yes,
-        } => vods::execute(client, &username, video_type, yes, opts).await,
+            months,
+        } => {
+            let target = vods::VodsTarget {
+                username: &username,
+                video_type,
+                yes,
+                months,
+            };
+            vods::execute(client, target, opts).await
+        }
         Commands::Fix { url, output, force } => {
             fix::execute(client, &url, output, force, opts).await
         }

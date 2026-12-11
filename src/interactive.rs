@@ -290,6 +290,15 @@ fn build_command(choice: Menu, opts: &GlobalOpts) -> Result<Option<crate::cli::C
                     .default(0)
                     .interact(),
             )?;
+            let month_labels = ["3 months (default)", "6 months", "12 months", "24 months"];
+            let month_options = [3_u32, 6, 12, 24];
+            let picked_months = prompt(
+                Select::new()
+                    .with_prompt("Hidden-history depth")
+                    .items(month_labels)
+                    .default(0)
+                    .interact(),
+            )?;
             // The hidden-history scan fans out per stream, so large
             // histories confirm like bruteforce ranges do.
             let yes = prompt(
@@ -302,6 +311,7 @@ fn build_command(choice: Menu, opts: &GlobalOpts) -> Result<Option<crate::cli::C
                 username,
                 video_type: VideoType::ALL[picked],
                 yes,
+                months: month_options[picked_months],
             }))
         }
         Menu::Fix => {

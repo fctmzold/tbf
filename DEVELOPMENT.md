@@ -79,6 +79,7 @@ cargo run -- clipforce 316969565142 0 3600
 # Live stream, channel VOD list, tracker page, playlist fix
 cargo run -- live arquel
 cargo run -- vods --type archive arquel
+cargo run -- vods --months 12 arquel        # deeper hidden-history scan (default 3)
 cargo run -- link https://streamscharts.com/channels/arquel/streams/316969565142
 cargo run -- fix "https://example.com/playlist.m3u8" fixed_playlist.m3u8
 ```

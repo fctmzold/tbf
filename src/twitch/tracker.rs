@@ -479,14 +479,45 @@ const MAX_HISTORY_PAGES: usize = 12;
 /// );
 /// ```
 pub fn history_cutoff(now: i64) -> i64 {
+    history_cutoff_months(now, HISTORY_MONTHS)
+}
+
+/// Cutoff timestamp for stream history: `months` calendar months before `now`.
+///
+/// # Arguments
+///
+/// * `now` - Reference Unix time (usually the current time).
+/// * `months` - Calendar months of history to keep.
+///
+/// # Returns
+///
+/// Unix seconds; streams at or after this are in history. Falls back to
+/// roughly 31 days per month when the calendar date does not exist.
+///
+/// # Examples
+///
+/// ```
+/// use tbf_new::twitch::tracker::history_cutoff_months;
+///
+/// // Six calendar months before 2026-10-04.
+/// assert_eq!(
+///     chrono::DateTime::from_timestamp(history_cutoff_months(1791139200, 6), 0)
+///         .expect("in range")
+///         .format("%Y-%m-%d")
+///         .to_string(),
+///     "2026-04-04"
+/// );
+/// assert_eq!(history_cutoff_months(1791139200, 0), 1791072000);
+/// ```
+pub fn history_cutoff_months(now: i64, months: u32) -> i64 {
     use chrono::{TimeZone, Utc};
-    let day_ago = 92 * 86_400;
+    let day_ago = i64::from(months).saturating_mul(31 * 86_400);
     let Some(now_utc) = Utc.timestamp_opt(now, 0).single() else {
         return now.saturating_sub(day_ago);
     };
     now_utc
         .date_naive()
-        .checked_sub_months(chrono::Months::new(HISTORY_MONTHS))
+        .checked_sub_months(chrono::Months::new(months))
         .and_then(|date| {
             date.and_hms_opt(0, 0, 0)
                 .map(|day| day.and_utc().timestamp())
@@ -1227,6 +1258,16 @@ mod tests {
             date_of(history_cutoff(day_start(2026, 1, 15))),
             "2025-10-15"
         );
+    }
+
+    #[test]
+    fn history_cutoff_months_spans_requested_months() {
+        let now = day_start(2026, 10, 4);
+        assert_eq!(date_of(history_cutoff_months(now, 1)), "2026-09-04");
+        assert_eq!(date_of(history_cutoff_months(now, 6)), "2026-04-04");
+        assert_eq!(date_of(history_cutoff_months(now, 12)), "2025-10-04");
+        assert_eq!(history_cutoff_months(now, 3), history_cutoff(now));
+        assert_eq!(history_cutoff_months(now, 0), now);
     }
 
     #[test]

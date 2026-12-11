@@ -310,6 +310,14 @@ pub enum Commands {
         /// Skip the large hidden-history confirmation.
         #[arg(long)]
         yes: bool,
+        /// Months of tracker history to scan for hidden VODs. SullyGnome
+        /// history is capped at 365 days; other sources may vary.
+        #[arg(
+            long,
+            default_value_t = crate::twitch::tracker::HISTORY_MONTHS,
+            value_parser = clap::value_parser!(u32).range(1..=24)
+        )]
+        months: u32,
     },
     /// Fix an unplayable unmuted VOD playlist.
     Fix {
@@ -382,6 +390,25 @@ mod tests {
         };
         assert_eq!(video_type, VideoType::Archive);
         assert_eq!(video_type.api_value(), Some("ARCHIVE"));
+    }
+
+    #[test]
+    fn vods_months_parses_and_defaults() {
+        let cli = Cli::try_parse_from(["tbf", "vods", "user"]).expect("default months parse");
+        let Some(Commands::Vods { months, .. }) = cli.command else {
+            panic!("expected vods command");
+        };
+        assert_eq!(months, crate::twitch::tracker::HISTORY_MONTHS);
+
+        let cli = Cli::try_parse_from(["tbf", "vods", "user", "--months", "12"])
+            .expect("explicit months parse");
+        let Some(Commands::Vods { months, .. }) = cli.command else {
+            panic!("expected vods command");
+        };
+        assert_eq!(months, 12);
+
+        assert!(Cli::try_parse_from(["tbf", "vods", "user", "--months", "0"]).is_err());
+        assert!(Cli::try_parse_from(["tbf", "vods", "user", "--months", "25"]).is_err());
     }
 
     #[test]

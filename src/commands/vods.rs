@@ -318,20 +318,30 @@ async fn scan_hidden_stream(target: HiddenTarget<'_>) -> (Option<(i64, Vec<VodIn
     (None, failed_total, probe_total)
 }
 
+/// Inputs for one channel VOD listing.
+pub struct VodsTarget<'a> {
+    /// Channel login name.
+    pub username: &'a str,
+    /// Kind of videos to list.
+    pub video_type: VideoType,
+    /// Skip the large hidden-history confirmation.
+    pub yes: bool,
+    /// Months of tracker history to scan for hidden VODs.
+    pub months: u32,
+}
+
 /// List a channel's VODs with playable playlist links.
 ///
 /// Public videos resolve through their VOD playback token to the Usher
 /// master manifest. Channels that hide VODs list nothing on Twitch, so a
-/// second phase enumerates three months of tracker history (SullyGnome,
+/// second phase enumerates the target's tracker history (SullyGnome,
 /// StreamsCharts, and TwitchTracker merged by broadcast ID) and probes
 /// the CDN for hidden `index-dvr.m3u8` playlists the same way `exact` does.
 ///
 /// # Arguments
 ///
 /// * `client` - Shared HTTP client.
-/// * `username` - Channel login name.
-/// * `video_type` - Kind of videos to list.
-/// * `yes` - Skip the large hidden-history confirmation.
+/// * `target` - Username, video kind, confirmation bypass, and history depth.
 /// * `opts` - Global CLI options controlling progress output.
 ///
 /// # Errors
@@ -341,11 +351,15 @@ async fn scan_hidden_stream(target: HiddenTarget<'_>) -> (Option<(i64, Vec<VodIn
 /// reliable answer exists.
 pub async fn execute(
     client: &Client,
-    username: &str,
-    video_type: VideoType,
-    yes: bool,
+    target: VodsTarget<'_>,
     opts: &GlobalOpts,
 ) -> Result<Outcome> {
+    let VodsTarget {
+        username,
+        video_type,
+        yes,
+        months,
+    } = target;
     let username = username.to_lowercase();
     eprintln!("Fetching VOD list for '{username}'...");
 
@@ -457,7 +471,7 @@ pub async fn execute(
     match tracker::fetch_hidden_history(
         client,
         &username,
-        tracker::history_cutoff(chrono::Utc::now().timestamp()),
+        tracker::history_cutoff_months(chrono::Utc::now().timestamp(), months),
         opts.tracker_cookies().as_deref(),
     )
     .await
@@ -515,7 +529,7 @@ pub async fn execute(
                 eprintln!(
                     "Probing {} streams from the last {} months for hidden DVR playlists around their tracker starts...",
                     streams.len(),
-                    tracker::HISTORY_MONTHS,
+                    months,
                 );
                 let window_total = streams
                     .iter()
@@ -593,10 +607,7 @@ pub async fn execute(
                     );
                 }
             } else if with_playlist == 0 {
-                eprintln!(
-                    "No tracker streams found in the last {} months.",
-                    tracker::HISTORY_MONTHS
-                );
+                eprintln!("No tracker streams found in the last {} months.", months);
             }
         }
         Err(error) => {

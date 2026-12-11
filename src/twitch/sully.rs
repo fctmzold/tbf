@@ -62,6 +62,11 @@ pub fn parse_channel_id(html: &str) -> Option<u64> {
 
 /// Smallest SullyGnome preset range covering `days_needed` days.
 ///
+/// Presets may undershoot by up to four days: calendar-month cutoffs span
+/// up to 92/184/366 days for nominal 90/180/365-day presets, and chasing
+/// those last days would double the rows fetched from a site that asks
+/// not to be scraped. Callers still filter rows by their exact cutoff.
+///
 /// # Arguments
 ///
 /// * `days_needed` - Lookback required by the caller's cutoff.
@@ -72,7 +77,7 @@ pub fn parse_channel_id(html: &str) -> Option<u64> {
 fn range_preset(days_needed: i64) -> i64 {
     RANGE_PRESETS
         .into_iter()
-        .find(|preset| *preset >= days_needed)
+        .find(|preset| days_needed <= preset.saturating_add(4))
         .unwrap_or(*RANGE_PRESETS.last().expect("preset list is non-empty"))
 }
 
@@ -301,7 +306,12 @@ mod tests {
     fn range_preset_picks_smallest_covering_range() {
         assert_eq!(range_preset(1), 90);
         assert_eq!(range_preset(90), 90);
-        assert_eq!(range_preset(91), 180);
+        // Calendar cutoffs of 91-92 days stay on the 90-day preset instead
+        // of doubling the fetched rows.
+        assert_eq!(range_preset(92), 90);
+        assert_eq!(range_preset(95), 180);
+        assert_eq!(range_preset(184), 180);
+        assert_eq!(range_preset(185), 365);
         assert_eq!(range_preset(400), 365);
     }
 

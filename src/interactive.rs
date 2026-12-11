@@ -5,7 +5,7 @@ use dialoguer::{Confirm, Input, Select};
 use reqwest::Client;
 
 use crate::cli::{GlobalOpts, VideoType};
-use crate::commands::bruteforce::CONFIRM_THRESHOLD;
+use crate::commands::bruteforce::{CONFIRM_THRESHOLD, bruteforce_estimate};
 use crate::commands::execute_command;
 use crate::commands::link::parse_tracker_target;
 use crate::report::print_error;
@@ -175,7 +175,7 @@ fn ask_timestamp(prompt_text: &str) -> Result<i64> {
             .interact_text(),
     )?;
     let timestamp = parse_timestamp(raw.trim())?;
-    println!("  -> {}", format_utc(timestamp));
+    eprintln!("  -> {}", format_utc(timestamp));
     Ok(timestamp)
 }
 
@@ -240,8 +240,11 @@ fn build_command(choice: Menu, opts: &GlobalOpts) -> Result<Option<crate::cli::C
                     .default(true)
                     .interact(),
             )?;
-            let estimate =
-                range_len(from.min(to), from.max(to)).saturating_mul(opts.cdn_hosts().len() as u64);
+            let estimate = bruteforce_estimate(
+                range_len(from.min(to), from.max(to)),
+                opts.cdn_hosts().len() as u64,
+                !stop_first,
+            );
             let yes = confirm_large(estimate)?;
             if !yes {
                 return Ok(None);
@@ -287,9 +290,18 @@ fn build_command(choice: Menu, opts: &GlobalOpts) -> Result<Option<crate::cli::C
                     .default(0)
                     .interact(),
             )?;
+            // The hidden-history scan fans out per stream, so large
+            // histories confirm like bruteforce ranges do.
+            let yes = prompt(
+                Confirm::new()
+                    .with_prompt("Approve a large hidden-VOD scan if needed?")
+                    .default(false)
+                    .interact(),
+            )?;
             Ok(Some(Commands::Vods {
                 username,
                 video_type: VideoType::ALL[picked],
+                yes,
             }))
         }
         Menu::Fix => {
@@ -329,8 +341,10 @@ fn ask_offset(prompt_text: &str) -> Result<i64> {
                 input
                     .trim()
                     .parse::<i64>()
+                    .ok()
+                    .filter(|value| *value >= 0)
                     .map(|_| ())
-                    .map_err(|_| "expected a number of seconds".to_string())
+                    .ok_or_else(|| "expected a non-negative number of seconds".to_string())
             })
             .interact_text(),
     )?

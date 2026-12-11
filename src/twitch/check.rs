@@ -10,6 +10,12 @@ use tokio::sync::Semaphore;
 use crate::twitch::cdns::DEFAULT_CDNS;
 use crate::twitch::retry::{Failure, classify_request, retry_after_secs, with_retry};
 
+/// Maximum CDN hosts probed in one run.
+///
+/// `--cdn` is repeatable, but each host multiplies every timestamp scan
+/// into large task vectors; beyond this the list is truncated.
+pub const MAX_CDN_HOSTS: usize = 64;
+
 /// Quality variants probed directly via their `index-dvr.m3u8` playlists.
 pub const QUALITIES: &[&str] = &[
     "chunked",
@@ -52,6 +58,9 @@ pub struct ScanOutcome {
 
 /// Generate the 20-character hash prefix for a VOD timestamp.
 ///
+/// The username is lowercased here so a forgotten normalization by a caller
+/// cannot silently break probing.
+///
 /// # Arguments
 ///
 /// * `username` - Streamer login name.
@@ -71,9 +80,14 @@ pub struct ScanOutcome {
 /// ```
 pub fn generate_hash(username: &str, vod_id: u64, timestamp: i64) -> String {
     let mut hasher = Sha1::new();
-    hasher.update(format!("{username}_{vod_id}_{timestamp}"));
+    hasher.update(format!("{}_{vod_id}_{timestamp}", username.to_lowercase()));
     let digest = hasher.finalize();
-    format!("{digest:x}")[..20].to_string()
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex[..20].to_string()
 }
 
 /// Build the shared `{hash}_{username}_{vod_id}_{timestamp}` URL stem.
@@ -181,15 +195,22 @@ impl Prober {
         hosts: impl IntoIterator<Item = String>,
     ) -> Self {
         let permits = permits.max(1);
-        let hosts: Vec<String> = hosts.into_iter().collect();
-        let hosts = if hosts.is_empty() {
-            DEFAULT_CDNS
+        // Sanitize here as well as at the CLI boundary: library callers may
+        // pass anything, and an empty host builds broken `https:///...` URLs
+        // that fail every probe. An all-empty list means "no opinion", so it
+        // falls back to the built-in hosts like an empty list does.
+        let mut hosts: Vec<String> = hosts
+            .into_iter()
+            .map(|host| host.trim().trim_end_matches('/').to_string())
+            .filter(|host| !host.is_empty())
+            .collect();
+        if hosts.is_empty() {
+            hosts = DEFAULT_CDNS
                 .iter()
                 .map(|host| (*host).to_string())
-                .collect()
-        } else {
-            hosts
-        };
+                .collect();
+        }
+        hosts.truncate(MAX_CDN_HOSTS);
         Self {
             client,
             sem: Arc::new(Semaphore::new(permits)),
@@ -331,6 +352,17 @@ impl Prober {
                 } else if status.is_server_error() {
                     Err((
                         Failure::Transient,
+                        anyhow::anyhow!("HEAD {url} answered {status}"),
+                    ))
+                } else if status.as_u16() == 405 {
+                    // The server refuses HEAD entirely: nothing can be told
+                    // about this URL. Permanent so it is not retried, and a
+                    // `Failed` (not a `Miss`) downstream.
+                    // A 403 stays a `Miss`: CloudFront answers 403 for
+                    // missing keys, so treating it as failure would turn
+                    // every clean miss into an error.
+                    Err((
+                        Failure::Permanent,
                         anyhow::anyhow!("HEAD {url} answered {status}"),
                     ))
                 } else {
@@ -500,6 +532,35 @@ mod tests {
             generate_hash("arquel", 316_969_565_142, 1_790_752_835),
             "5c20ac68ff0f9469ef5e"
         );
+    }
+
+    #[test]
+    fn hash_lowercases_username() {
+        assert_eq!(
+            generate_hash("ArQuEl", 316_969_565_142, 1_790_752_835),
+            generate_hash("arquel", 316_969_565_142, 1_790_752_835)
+        );
+    }
+
+    #[test]
+    fn hosts_are_sanitized_with_defaults_as_fallback() {
+        let prober = Prober::with_hosts(
+            Client::new(),
+            8,
+            ["  cdn.example.com/ ".to_string(), String::new()],
+        );
+        assert_eq!(prober.host_count(), 1);
+        let empty = Prober::with_hosts(Client::new(), 8, [String::new()]);
+        assert!(empty.host_count() > 0);
+    }
+
+    #[test]
+    fn host_list_is_capped() {
+        let many: Vec<String> = (0..MAX_CDN_HOSTS + 100)
+            .map(|index| format!("cdn{index}.example.com"))
+            .collect();
+        let prober = Prober::with_hosts(Client::new(), 8, many);
+        assert_eq!(prober.host_count(), MAX_CDN_HOSTS);
     }
 
     #[test]
@@ -714,6 +775,18 @@ mod tests {
         let base = serve(vec![500, 500, 500]);
         assert_eq!(
             run_paused(async move { prober.probe_head(&format!("{base}/x.m3u8")).await }).await,
+            Probe::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn method_not_allowed_is_failed_not_miss() {
+        // A server refusing HEAD tells nothing about the URL. Permanent, so
+        // no retries are wasted: one served response is enough.
+        let prober = Prober::new(Client::new(), 8);
+        let base = serve(vec![405]);
+        assert_eq!(
+            prober.probe_head(&format!("{base}/x.m3u8")).await,
             Probe::Failed
         );
     }

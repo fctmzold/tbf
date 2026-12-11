@@ -85,7 +85,7 @@ fn human_output(simple: bool) -> bool {
 /// * `simple` - Minimal-output flag.
 pub fn format_hit(info: &VodInfo, simple: bool) -> String {
     if human_output(simple) {
-        let label = console::style(format!("[{:<8}]", info.quality))
+        let label = console::style(format!("[{:<10}]", info.quality))
             .cyan()
             .bold();
         format!("{label} {}", info.playlist_url)

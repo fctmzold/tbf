@@ -44,6 +44,9 @@ pub async fn execute(
         end,
         yes,
     } = target;
+    if start < 0 || end < 0 {
+        anyhow::bail!("Clip offsets must be non-negative");
+    }
     if start > end {
         anyhow::bail!("Start offset must be before end offset");
     }
@@ -126,5 +129,40 @@ pub async fn execute(
             }
         }
         Ok(Outcome::Found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn negative_offsets_bail_before_probing() {
+        let client = Client::new();
+        let target = ClipforceTarget {
+            id: 1,
+            start: -5,
+            end: 10,
+            yes: true,
+        };
+        let error = super::execute(&client, target, &GlobalOpts::default())
+            .await
+            .expect_err("negative offsets bail");
+        assert!(error.to_string().contains("non-negative"));
+    }
+
+    #[tokio::test]
+    async fn reversed_offsets_bail_before_probing() {
+        let client = Client::new();
+        let target = ClipforceTarget {
+            id: 1,
+            start: 10,
+            end: 5,
+            yes: true,
+        };
+        let error = super::execute(&client, target, &GlobalOpts::default())
+            .await
+            .expect_err("reversed offsets bail");
+        assert!(error.to_string().contains("before end offset"));
     }
 }

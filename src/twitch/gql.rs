@@ -45,16 +45,15 @@ struct GqlStream {
 
 /// Extract the broadcast ID and start timestamp from a stream info response.
 fn extract_stream_info(response: GqlStreamInfoResponse) -> Result<Option<(u64, String)>> {
-    if let Some(data) = response.data {
-        if let Some(user) = data.user {
-            if let Some(stream) = user.stream {
-                let id = stream
-                    .id
-                    .parse::<u64>()
-                    .context("Invalid stream ID format")?;
-                return Ok(Some((id, stream.created_at)));
-            }
-        }
+    if let Some(data) = response.data
+        && let Some(user) = data.user
+        && let Some(stream) = user.stream
+    {
+        let id = stream
+            .id
+            .parse::<u64>()
+            .context("Invalid stream ID format")?;
+        return Ok(Some((id, stream.created_at)));
     }
     Ok(None)
 }
@@ -86,10 +85,10 @@ struct GqlVodAccessToken {
 ///
 /// * `errors` - The response's `errors` field, if present.
 fn reject_api_errors(errors: Option<&serde_json::Value>) -> Result<()> {
-    if let Some(errors) = errors {
-        if !errors.is_null() {
-            anyhow::bail!("Twitch API returned errors: {errors}");
-        }
+    if let Some(errors) = errors
+        && !errors.is_null()
+    {
+        anyhow::bail!("Twitch API returned errors: {errors}");
     }
     Ok(())
 }

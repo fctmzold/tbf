@@ -49,7 +49,7 @@ pub(crate) fn serve_gated(target: i64) -> String {
     let addr = listener.local_addr().expect("read local addr");
     let marker = format!("_{target}/");
     std::thread::spawn(move || {
-        for _ in 0..400 {
+        for _ in 0..2000 {
             let Ok((mut stream, _)) = listener.accept() else {
                 break;
             };

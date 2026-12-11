@@ -19,6 +19,31 @@ fn parse_cli_timestamp(raw: &str) -> Result<i64, String> {
     parse_timestamp(raw).map_err(|error| error.to_string())
 }
 
+/// Parse a clip offset argument at the CLI boundary.
+///
+/// Offsets are seconds into a VOD, so negatives are rejected here instead
+/// of probing nonsense URLs like `123-offset--5.mp4`.
+///
+/// # Arguments
+///
+/// * `raw` - Raw argument text.
+///
+/// # Returns
+///
+/// Non-negative offset seconds.
+///
+/// # Errors
+///
+/// Returns the parse failure message for clap to display.
+fn parse_clip_offset(raw: &str) -> Result<i64, String> {
+    match raw.trim().parse::<i64>() {
+        Ok(offset) if offset >= 0 => Ok(offset),
+        _ => Err(format!(
+            "invalid clip offset {raw:?}: expected a non-negative number of seconds"
+        )),
+    }
+}
+
 /// Options shared by every command.
 #[derive(Args, Debug, Clone)]
 pub struct GlobalOpts {
@@ -41,11 +66,21 @@ pub struct GlobalOpts {
           value_parser = clap::value_parser!(u64).range(0..=3600))]
     pub window: u64,
 
-    /// Override the CDN hosts to probe; repeatable. No effect on
-    /// `clipforce` (clips host), `vods` or `fix` (fixed endpoints).
+    /// Override the CDN hosts to probe; repeatable (capped at 64 hosts). No
+    /// effect on `clipforce` (clips host) or `fix` (fixed endpoints); applies to
+    /// `exact`, `bruteforce`, `live`/`link` (through `exact`), and the
+    /// hidden-DVR fallback in `vods`.
     /// Falls back to `TBF_CDNS` (comma-separated) and then the built-in list.
     #[arg(long, global = true)]
     pub cdn: Vec<String>,
+
+    /// Cookies sent with StreamsCharts tracker requests only (for example a
+    /// `cf_clearance` value copied from a browser) to pass bot protection.
+    /// Never sent to Twitch or CDNs, and never logged. Applies to `link`
+    /// and the tracker history in `vods`; other commands are unaffected.
+    /// Falls back to `TBF_COOKIES`.
+    #[arg(long, global = true)]
+    pub cookies: Option<String>,
 
     /// Print hits as JSON lines instead of plain URLs.
     ///
@@ -64,6 +99,7 @@ impl Default for GlobalOpts {
             progressbar: false,
             window: 10,
             cdn: Vec::new(),
+            cookies: None,
             json: false,
         }
     }
@@ -110,6 +146,38 @@ impl GlobalOpts {
     pub fn cdn_hosts(&self) -> Vec<String> {
         resolve_hosts(&self.cdn, std::env::var("TBF_CDNS").ok().as_deref())
     }
+
+    /// Cookies for StreamsCharts tracker requests, if any.
+    ///
+    /// Explicit `--cookies` wins, then `TBF_COOKIES`. Blank values count as
+    /// unset. The value is a session credential: it is only ever attached
+    /// to tracker requests and never logged.
+    pub fn tracker_cookies(&self) -> Option<String> {
+        resolve_cookies(
+            self.cookies.as_deref(),
+            std::env::var("TBF_COOKIES").ok().as_deref(),
+        )
+    }
+}
+
+/// Resolve tracker cookies from flag and environment, in order.
+///
+/// Pure for testability; [`GlobalOpts::tracker_cookies`] supplies the
+/// environment.
+///
+/// # Arguments
+///
+/// * `flag` - Explicit `--cookies` value.
+/// * `env` - Value of `TBF_COOKIES`, if set.
+///
+/// # Returns
+///
+/// Trimmed cookie header value, or `None` when blank or unset.
+fn resolve_cookies(flag: Option<&str>, env: Option<&str>) -> Option<String> {
+    flag.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| env.map(str::trim).filter(|value| !value.is_empty()))
+        .map(str::to_string)
 }
 
 /// Video kinds accepted by `vods --type`.
@@ -211,8 +279,10 @@ pub enum Commands {
         /// VOD/broadcast ID.
         id: u64,
         /// Start offset in seconds.
+        #[arg(value_parser = parse_clip_offset)]
         start: i64,
         /// End offset in seconds.
+        #[arg(value_parser = parse_clip_offset)]
         end: i64,
         /// Skip the large-range confirmation.
         #[arg(long)]
@@ -237,6 +307,9 @@ pub enum Commands {
         /// Video kind to list.
         #[arg(long = "type", default_value = "all")]
         video_type: VideoType,
+        /// Skip the large hidden-history confirmation.
+        #[arg(long)]
+        yes: bool,
     },
     /// Fix an unplayable unmuted VOD playlist.
     Fix {
@@ -354,5 +427,44 @@ mod tests {
             resolve_hosts(&[], Some("cdn.example.com/")),
             ["cdn.example.com"]
         );
+    }
+
+    #[test]
+    fn resolve_cookies_prefers_flag_then_env() {
+        assert_eq!(
+            resolve_cookies(Some("a=1"), Some("b=2")),
+            Some("a=1".to_string())
+        );
+        assert_eq!(resolve_cookies(None, Some("b=2")), Some("b=2".to_string()));
+        assert_eq!(resolve_cookies(None, None), None);
+    }
+
+    #[test]
+    fn resolve_cookies_treats_blanks_as_unset() {
+        assert_eq!(
+            resolve_cookies(Some("  "), Some("b=2")),
+            Some("b=2".to_string())
+        );
+        assert_eq!(
+            resolve_cookies(Some(" a=1 "), None),
+            Some("a=1".to_string())
+        );
+        assert_eq!(resolve_cookies(None, Some("  ")), None);
+    }
+
+    #[test]
+    fn clip_offset_rejects_negatives() {
+        assert_eq!(parse_clip_offset("0"), Ok(0));
+        assert_eq!(parse_clip_offset("90"), Ok(90));
+        assert!(parse_clip_offset("-1").is_err());
+        assert!(parse_clip_offset("1.5").is_err());
+        assert!(parse_clip_offset("abc").is_err());
+    }
+
+    #[test]
+    fn clipforce_rejects_negative_offsets_at_the_boundary() {
+        // `--` forces `-5` through the value parser instead of flag parsing.
+        assert!(Cli::try_parse_from(["tbf", "clipforce", "1", "--", "-5", "10"]).is_err());
+        assert!(Cli::try_parse_from(["tbf", "clipforce", "1", "0", "10"]).is_ok());
     }
 }

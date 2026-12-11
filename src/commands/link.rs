@@ -5,6 +5,7 @@ use scraper::{Html, Selector};
 use crate::cli::GlobalOpts;
 use crate::commands::{Outcome, exact};
 use crate::twitch::retry::{check_http_status, classify_request, with_retry};
+use crate::twitch::tracker::with_tracker_cookies;
 use crate::util::parse_timestamp;
 
 /// Identify the streamer and VOD ID from a StreamsCharts stream URL.
@@ -48,7 +49,44 @@ pub(crate) fn parse_tracker_target(page_url: &str) -> Result<(String, u64)> {
     Ok((username.to_lowercase(), id))
 }
 
+/// Recovery instructions when a tracker stream page cannot be read.
+///
+/// StreamsCharts bot-guards its stream pages against HTTP clients, but
+/// browsers pass. The username and broadcast ID already parsed from the URL
+/// plus the start time shown on the page are everything `exact` needs, so a
+/// blocked (or timestamp-less) page degrades to one manual step.
+///
+/// # Arguments
+///
+/// * `username` - Streamer login name parsed from the URL.
+/// * `id` - Broadcast ID parsed from the URL.
+///
+/// # Returns
+///
+/// Human-readable recovery steps mentioning both values.
+///
+/// # Examples
+///
+/// ```
+/// use tbf_new::commands::link::tracker_unreachable_hint;
+///
+/// let hint = tracker_unreachable_hint("spinahalina", 318669276645);
+/// assert!(hint.contains("spinahalina"));
+/// assert!(hint.contains("318669276645"));
+/// assert!(hint.contains("tbf exact"));
+/// ```
+pub fn tracker_unreachable_hint(username: &str, id: u64) -> String {
+    format!(
+        "StreamsCharts stream pages are bot-guarded. Open the URL in a browser, \
+         note the stream start time, then run: \
+         tbf exact {username} {id} \"<start>\" (for example: tbf exact {username} {id} \"2026-09-21 16:21\")"
+    )
+}
 /// Extract timestamps from a tracker URL and run an exact lookup.
+///
+/// Falls back to manual recovery steps when the page is bot-guarded: the
+/// username and broadcast ID are already known from the URL, so only the
+/// start time (visible in a browser) is missing.
 ///
 /// # Arguments
 ///
@@ -64,10 +102,11 @@ pub async fn execute(client: &Client, url: &str, opts: &GlobalOpts) -> Result<Ou
     let (username, id) = target;
     eprintln!("Detected Username: {username}, ID: {id}");
 
+    let cookies = opts.tracker_cookies();
     let response = with_retry(
         || async {
-            client
-                .get(url)
+            let request = with_tracker_cookies(client.get(url), cookies.as_deref())?;
+            request
                 .send()
                 .await
                 .map_err(classify_request)
@@ -79,28 +118,29 @@ pub async fn execute(client: &Client, url: &str, opts: &GlobalOpts) -> Result<Ou
         3,
     )
     .await
-    .context("Failed to fetch tracker page")?;
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "Could not fetch the tracker page: {error:#}\n{}",
+            tracker_unreachable_hint(&username, id)
+        )
+    })?;
     let html = response.text().await.context("Failed to read HTML")?;
     let document = Html::parse_document(&html);
 
+    // Only `started_at` positions the DVR lookup: an `ended_at` fallback
+    // would silently probe around the stream end and miss the playlist.
     let mut timestamps = Vec::new();
     let data_selector = Selector::parse("div[data-requests]").expect("static selector is valid");
 
     for element in document.select(&data_selector) {
-        if let Some(data) = element.value().attr("data-requests") {
-            if let Ok(clips) = serde_json::from_str::<Vec<serde_json::Value>>(data) {
-                if let Some(first) = clips.first() {
-                    if let Some(started) = first.get("started_at").and_then(|value| value.as_str())
-                    {
-                        timestamps.push(started.to_string());
-                    }
-                }
-                if let Some(last) = clips.last() {
-                    if let Some(ended) = last.get("ended_at").and_then(|value| value.as_str()) {
-                        timestamps.push(ended.to_string());
-                    }
-                }
-            }
+        if let Some(data) = element.value().attr("data-requests")
+            && let Ok(clips) = serde_json::from_str::<Vec<serde_json::Value>>(data)
+            && let Some(started) = clips
+                .first()
+                .and_then(|first| first.get("started_at"))
+                .and_then(|value| value.as_str())
+        {
+            timestamps.push(started.to_string());
         }
     }
 
@@ -134,7 +174,10 @@ pub async fn execute(client: &Client, url: &str, opts: &GlobalOpts) -> Result<Ou
     }
 
     if timestamps.is_empty() {
-        anyhow::bail!("Could not extract timestamps from the provided URL.");
+        anyhow::bail!(
+            "Could not extract timestamps from the provided URL.\n{}",
+            tracker_unreachable_hint(&username, id)
+        );
     }
 
     eprintln!("Extracted timestamps: {timestamps:?}");

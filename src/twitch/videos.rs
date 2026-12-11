@@ -92,6 +92,9 @@ pub struct VideosPage {
     pub next_cursor: Option<String>,
     /// Whether Twitch reports another page.
     pub has_next: bool,
+    /// Twitch claims another page but gave no cursor, so pagination stalls
+    /// here and the listing may be truncated.
+    pub stalled: bool,
 }
 
 #[derive(Serialize)]
@@ -209,16 +212,16 @@ fn parse_videos_page(body: &str, channel: &str) -> Result<VideosPage> {
         .into_iter()
         .next()
         .context("Empty video listing response")?;
-    if let Some(errors) = result.errors {
-        if !errors.is_null() {
-            if errors.to_string().contains("PersistedQueryNotFound") {
-                anyhow::bail!(
-                    "Video listing query failed: {errors} \
-                     (the persisted-query hash likely rotated; update VIDEO_TOWER_HASH)"
-                );
-            }
-            anyhow::bail!("Video listing query failed: {errors}");
+    if let Some(errors) = result.errors
+        && !errors.is_null()
+    {
+        if errors.to_string().contains("PersistedQueryNotFound") {
+            anyhow::bail!(
+                "Video listing query failed: {errors} \
+                 (the persisted-query hash likely rotated; update VIDEO_TOWER_HASH)"
+            );
         }
+        anyhow::bail!("Video listing query failed: {errors}");
     }
     let connection = result
         .data
@@ -236,16 +239,17 @@ fn parse_videos_page(body: &str, channel: &str) -> Result<VideosPage> {
         .filter_map(|edge| extract_video(&edge.node))
         .collect();
     let next_cursor = edges.iter().rev().find_map(|edge| edge.cursor.clone());
-    let has_next = connection
+    let reported_more = connection
         .page_info
         .and_then(|info| info.has_next_page)
-        .unwrap_or(false)
-        && next_cursor.is_some();
+        .unwrap_or(false);
+    let has_next = reported_more && next_cursor.is_some();
 
     Ok(VideosPage {
         videos,
         next_cursor,
         has_next,
+        stalled: reported_more && !has_next,
     })
 }
 
@@ -338,7 +342,9 @@ pub async fn fetch_videos_page(
 ///
 /// # Errors
 ///
-/// Returns an error when a page repeatedly fails or pagination stalls.
+/// Returns an error when a page repeatedly fails or pagination repeats a
+/// cursor. A stalled pagination (more pages reported but no cursor to
+/// continue with) warns on stderr and stops with a possibly truncated list.
 pub async fn fetch_all_videos(
     client: &Client,
     channel: &str,
@@ -348,6 +354,12 @@ pub async fn fetch_all_videos(
     let mut videos = Vec::new();
     loop {
         let page = fetch_videos_page(client, channel, broadcast_type, &cursor).await?;
+        if page.stalled {
+            eprintln!(
+                "Warning: video listing for '{channel}' reports more videos but no cursor; \
+                 the list may be truncated."
+            );
+        }
         videos.extend(page.videos);
         match page.next_cursor {
             Some(next) if page.has_next => {
@@ -436,6 +448,18 @@ mod tests {
         assert!(page.videos.is_empty());
         assert!(!page.has_next);
         assert!(page.next_cursor.is_none());
+        assert!(!page.stalled);
+    }
+
+    #[test]
+    fn missing_cursor_with_more_pages_is_stalled() {
+        let body = r#"[{"data": {"user": {"videos": {
+            "edges": [{"node": {"id": "1"}}],
+            "pageInfo": {"hasNextPage": true}
+        }}}}]"#;
+        let page = parse_videos_page(body, "arquel").expect("page parses");
+        assert!(!page.has_next);
+        assert!(page.stalled);
     }
 
     #[test]

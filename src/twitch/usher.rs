@@ -44,6 +44,10 @@ pub fn vod_manifest_url(vod_id: &str, signature: &str, token: &str) -> Result<St
 
 /// Collect playable variants from a master manifest body.
 ///
+/// Variant URIs are used exactly as reported: Twitch serves absolute URLs
+/// here, so no resolution against the manifest URL happens. If that ever
+/// changes, resolve `variant.uri` against the manifest URL instead.
+///
 /// # Arguments
 ///
 /// * `body` - Master `.m3u8` text.

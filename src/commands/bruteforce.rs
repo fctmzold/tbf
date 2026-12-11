@@ -28,6 +28,31 @@ pub struct BruteforceTarget<'a> {
     pub yes: bool,
 }
 
+/// Estimate chunked-first HEAD probes for a timestamp range.
+///
+/// An `--all` scan expands every hit to all qualities, so the estimate
+/// multiplies by the quality count then; otherwise one host round per
+/// timestamp bounds the common no-hit cost. The confirmation gate
+/// intentionally uses this estimate rather than the absolute worst case.
+///
+/// # Arguments
+///
+/// * `count` - Timestamps in the range, from [`crate::util::range_len`].
+/// * `hosts` - CDN hosts probed per timestamp.
+/// * `all` - Whether every hit expands to all qualities.
+///
+/// # Returns
+///
+/// Approximate probe count for the confirmation gate.
+pub(crate) fn bruteforce_estimate(count: u64, hosts: u64, all: bool) -> u64 {
+    let per_timestamp = if all {
+        hosts.saturating_mul(check::QUALITIES.len() as u64)
+    } else {
+        hosts
+    };
+    count.saturating_mul(per_timestamp)
+}
+
 /// Shared inputs for the first-hit and full-range scans.
 struct ScanCtx<'a> {
     /// Prober bounding concurrent requests.
@@ -75,7 +100,7 @@ pub async fn execute(
     // gigabytes for a typo'd bound before the guard below can refuse it.
     let prober = Prober::with_hosts(client.clone(), usize::from(opts.threads), opts.cdn_hosts());
     let count = range_len(target.from, target.to);
-    let estimate = count.saturating_mul(prober.host_count() as u64);
+    let estimate = bruteforce_estimate(count, prober.host_count() as u64, target.all);
     if !target.yes && estimate > CONFIRM_THRESHOLD {
         anyhow::bail!("This scan implies about {estimate} requests. Rerun with --yes to proceed.");
     }
@@ -280,6 +305,19 @@ async fn scan_all(ctx: ScanCtx<'_>) -> Result<Outcome> {
 mod tests {
     use super::*;
     use crate::testutil::serve_gated;
+
+    #[test]
+    fn estimate_counts_chunked_probes() {
+        assert_eq!(bruteforce_estimate(10, 4, false), 40);
+    }
+
+    #[test]
+    fn estimate_expands_all_scans_to_every_quality() {
+        assert_eq!(
+            bruteforce_estimate(10, 4, true),
+            10 * 4 * check::QUALITIES.len() as u64
+        );
+    }
 
     fn scan_ctx<'a>(
         prober: &'a Prober,

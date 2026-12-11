@@ -2,24 +2,24 @@
 name = "tbf-new"
 version = "0.16.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Find hidden Twitch VOD playlists by timestamp hash probing"
 
 [dependencies]
 anyhow = "1.0"
 chrono = "0.4"
 clap = { version = "4.5", features = ["derive"] }
-console = "0.15"
-dialoguer = "0.11"
+console = "0.16"
+dialoguer = "0.12"
 futures = "0.3"
 fastrand = "2"
-indicatif = "0.17"
+indicatif = "0.18"
 m3u8-rs = "6.0"
-reqwest = { version = "0.12", features = ["json"] }
-scraper = "0.21"
+reqwest = { version = "0.13", features = ["json"] }
+scraper = "0.29"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sha1 = "0.10"
+sha1 = "0.11"
 thiserror = "2"
 tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "time", "sync"] }
 url = "2.5"

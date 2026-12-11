@@ -112,6 +112,12 @@ pub async fn execute(
                 Some(current),
             );
         }
+        if failed_total > 0 {
+            note(
+                progress.as_ref(),
+                format!("Warning: {failed_total} probes failed; results may be incomplete."),
+            );
+        }
         suggest_player(&outcome.hits[0].playlist_url, opts.simple);
         return Ok(Outcome::Found);
     }

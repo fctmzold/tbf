@@ -38,6 +38,22 @@ fn muted_alternative(segment_url: &Url) -> Option<Url> {
     Some(url)
 }
 
+/// Normalize the output path, treating blank strings as unset.
+///
+/// The CLI accepts `--output ""`, which would otherwise pass an empty path
+/// through the exists-check and fail late at file creation.
+///
+/// # Arguments
+///
+/// * `output` - User-supplied path, if any.
+///
+/// # Returns
+///
+/// The path, or `None` when blank or unset so the default applies.
+fn normalize_output(output: Option<String>) -> Option<String> {
+    output.filter(|value| !value.trim().is_empty())
+}
+
 /// Create the output file, refusing to overwrite unless forced.
 ///
 /// Atomic `create_new` closes the check-then-create race: an existing file
@@ -94,6 +110,9 @@ pub async fn execute(
     force: bool,
     opts: &GlobalOpts,
 ) -> Result<Outcome> {
+    // An empty path would only fail late at file creation: treat it as
+    // unset so the default applies everywhere, matching interactive mode.
+    let output = normalize_output(output);
     let output_name = output
         .clone()
         .unwrap_or_else(|| "fixed_playlist.m3u8".to_string());
@@ -217,6 +236,17 @@ mod tests {
 
     fn segment_url(raw: &str) -> Url {
         Url::parse(raw).expect("fixture URL parses")
+    }
+
+    #[test]
+    fn blank_output_falls_back_to_default() {
+        assert_eq!(normalize_output(None), None);
+        assert_eq!(normalize_output(Some("".to_string())), None);
+        assert_eq!(normalize_output(Some("   ".to_string())), None);
+        assert_eq!(
+            normalize_output(Some("out.m3u8".to_string())),
+            Some("out.m3u8".to_string())
+        );
     }
 
     #[test]
